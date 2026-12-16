@@ -30,3 +30,11 @@ python3 -m unittest runtime.test_acceptance -v
 ```
 
 The automated suite uses controlled RPC responses; it is not an iOS VM run. No emulator or Gym Cosmos launch is being claimed by this commit.
+
+## Linux host resource screen
+
+The [vphone-linux upstream](https://github.com/YahiaAngelo/vphone-linux) reports a graphical iOS guest and publishes its host requirements. This is a candidate for graphics compatibility, not an established route to App Store downloads.
+
+Run `python3 -m runtime.host_preflight --workspace .` before reserving a Linux test host. It checks reported memory, free disk space and accessible graphics device nodes without installing software or making system changes. A sufficient host still needs separate Vulkan and legitimate App Store validation. This screen does not boot a virtual machine.
+
+The 16 December cloud check reported 9.7 GiB of RAM, 17.8 GiB free and no accessible graphics device node. It did not meet the upstream's documented configuration. No boot or install was attempted.

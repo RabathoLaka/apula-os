@@ -16,4 +16,4 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm run check
       - run: npm test
-      - run: python3 -m unittest runtime.test_acceptance -v
+      - run: python3 -m unittest runtime.test_acceptance runtime.test_host_preflight -v
