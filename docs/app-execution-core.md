@@ -8,6 +8,6 @@ python3 -m venv .venv-apula
 .venv-apula/bin/python -m unittest runtime.test_arm64_exec -v
 ```
 
-The seven tests include real ARM64 execution, a bounded loop, a rejected system call, and rejection of Store-format binaries, external dependencies, incorrect platform and overlapping mappings. Run with trusted fixtures only; it is not a security sandbox.
+The tests include real ARM64 execution, a bounded loop, a rejected system call, and rejection of Store-format binaries, external dependencies, incorrect platform and overlapping mappings. Run with trusted fixtures only; it is not a security sandbox.
 
-This is not a launcher for ordinary iOS apps. It does not implement Darwin system calls, the Apple dynamic linker or iOS frameworks, and has no App Store integration. Gym Cosmos is not installed or launched. The existing project's end-to-end requirement is unchanged.
+This is not a launcher for ordinary iOS apps. It implements an in-memory subset of Darwin's process ABI: standard input, standard output/error, synthetic process ID, and exit. Unsupported system calls never execute on the host. It does not implement the Apple dynamic linker or iOS frameworks, and has no App Store integration. Gym Cosmos is not installed or launched. The existing project's end-to-end requirement is unchanged.

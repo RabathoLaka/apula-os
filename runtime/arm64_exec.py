@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import argparse
 from pathlib import Path
 import struct
+import sys
 
 PAGE = 4096
 MAX_BYTES = 32 << 20
@@ -101,14 +102,17 @@ def align(n: int) -> int:
     return (n + PAGE - 1) & -PAGE
 
 
-def execute(data: bytes, *, instruction_limit: int = 100_000) -> int:
+def execute_process(data: bytes, *, stdin: bytes = b"", instruction_limit: int = 100_000):
     if not 1 <= instruction_limit <= 1_000_000:
         raise ValueError("Instruction limit must be between 1 and 1,000,000")
     image = load(data)
     from unicorn import UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
-    from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X30
+    from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X30
+    from .darwin_process import DarwinProcess
 
     machine = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    process = DarwinProcess(stdin)
+    process.install(machine)
     for s in image.segments:
         machine.mem_map(s.address, align(s.size), UC_PROT_READ | UC_PROT_WRITE)
         if s.length:
@@ -121,19 +125,37 @@ def execute(data: bytes, *, instruction_limit: int = 100_000) -> int:
         machine.emu_start(image.entry, STOP, timeout=1_000_000, count=instruction_limit)
     except UcError as error:
         raise UnsupportedImage(f"Guest stopped: {error}") from error
-    if machine.reg_read(UC_ARM64_REG_PC) != STOP:
+    if process.fault:
+        raise UnsupportedImage(f"Guest stopped: {process.fault}")
+    if process.exit_status is None and machine.reg_read(UC_ARM64_REG_PC) != STOP:
         raise UnsupportedImage("Guest did not return before its execution budget expired")
-    return machine.reg_read(UC_ARM64_REG_X0)
+    return process.result(machine)
+
+
+def execute(data: bytes, *, instruction_limit: int = 100_000) -> int:
+    return execute_process(data, instruction_limit=instruction_limit).status
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
+    parser.add_argument("--stdin", type=Path, help="local file to provide as the guest standard input")
     options = parser.parse_args()
     try:
         with options.executable.open("rb") as source:
             data = source.read(MAX_BYTES + 1)
-        print(execute(data))
+        stdin = b""
+        if options.stdin:
+            from .darwin_process import IO_LIMIT
+            with options.stdin.open("rb") as input_stream:
+                stdin = input_stream.read(IO_LIMIT + 1)
+        result = execute_process(data, stdin=stdin)
+        sys.stdout.buffer.write(result.stdout)
+        sys.stderr.buffer.write(result.stderr)
+        if result.returned:
+            print(result.status)
+        else:
+            raise SystemExit(result.status)
     except (OSError, ValueError, ModuleNotFoundError) as error:
         parser.exit(1, f"Apula app core: {error}\n")
 
