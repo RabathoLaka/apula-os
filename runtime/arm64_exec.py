@@ -1,0 +1,142 @@
+"""Execute a trusted, freestanding ARM64 Mach-O fixture with Unicorn.
+
+This is an app-level execution core, not an iOS environment or Store client.
+"""
+from dataclasses import dataclass
+import argparse
+from pathlib import Path
+import struct
+
+PAGE = 4096
+MAX_BYTES = 32 << 20
+STACK = 0x6FFF000000
+STACK_SIZE = 64 << 10
+STOP = STACK + STACK_SIZE
+
+
+class UnsupportedImage(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Segment:
+    address: int
+    size: int
+    offset: int
+    length: int
+    permissions: int
+
+
+@dataclass(frozen=True)
+class Image:
+    entry: int
+    segments: tuple[Segment, ...]
+
+
+def load(data: bytes) -> Image:
+    if not 32 <= len(data) <= MAX_BYTES:
+        raise UnsupportedImage("Executable is empty, truncated or exceeds the size limit")
+    magic, cpu, subtype, kind, count, size, _, _ = struct.unpack_from("<8I", data)
+    if (magic, cpu, kind) != (0xFEEDFACF, 0x0100000C, 2) or subtype & 0x00FFFFFF != 0:
+        raise UnsupportedImage("Use a thin, non-arm64e ARM64 Mach-O executable")
+    end = 32 + size
+    if end > len(data) or not 1 <= count <= 128:
+        raise UnsupportedImage("Invalid Mach-O load table")
+    at, entry, platform = 32, None, None
+    segments = []
+    for _ in range(count):
+        if at + 8 > end:
+            raise UnsupportedImage("Truncated command header")
+        op, n = struct.unpack_from("<II", data, at)
+        if n < 8 or n % 8 or at + n > end:
+            raise UnsupportedImage("Invalid load-command size")
+        if op == 0x19:
+            if n < 72:
+                raise UnsupportedImage("Truncated segment")
+            _, _, name, va, vm, file_at, file_len, _, prot, sections, _ = struct.unpack_from(
+                "<II16sQQQQiiII", data, at
+            )
+            if n != 72 + sections * 80:
+                raise UnsupportedImage("Invalid segment section table")
+            if name.rstrip(bytes(1)) != b"__PAGEZERO":
+                if not 0 < vm <= MAX_BYTES or va % PAGE or va < PAGE or va + vm >= 1 << 47:
+                    raise UnsupportedImage("Invalid virtual segment")
+                if file_len > vm or file_at + file_len > len(data) or prot not in (1, 3, 5):
+                    raise UnsupportedImage("Invalid file mapping or unsafe segment permissions")
+                segments.append(Segment(va, vm, file_at, file_len, prot))
+            elif file_len or prot:
+                raise UnsupportedImage("Page zero must be inaccessible")
+        elif op == 0x80000028:  # LC_MAIN
+            if n != 24 or entry is not None:
+                raise UnsupportedImage("Invalid or duplicate entrypoint")
+            entry, _ = struct.unpack_from("<QQ", data, at + 8)
+        elif op == 0x32:  # LC_BUILD_VERSION
+            if n < 24 or platform is not None:
+                raise UnsupportedImage("Invalid or duplicate platform command")
+            platform, _, _, tools = struct.unpack_from("<4I", data, at + 8)
+            if n != 24 + 8 * tools:
+                raise UnsupportedImage("Invalid build-tool table")
+        elif op in (0x21, 0x2C):  # LC_ENCRYPTION_INFO / LC_ENCRYPTION_INFO_64
+            raise UnsupportedImage("Encrypted and Store-format executables are unsupported")
+        elif op not in (0x2, 0xB, 0x1B, 0x1D, 0x26, 0x29):  # metadata only; no runtime linking
+            raise UnsupportedImage(f"Unsupported load command 0x{op:X}: no dynamic linker")
+        at += n
+    if at != end or entry is None or platform != 2:
+        raise UnsupportedImage("Missing iOS build platform or entrypoint")
+    ranges = [(s.address, s.address + align(s.size)) for s in segments]
+    ranges.append((STACK, STOP + PAGE))
+    ordered = sorted(ranges)
+    if sum(hi - lo for lo, hi in ordered) > MAX_BYTES or any(
+        hi > next_lo for (_, hi), (next_lo, _) in zip(ordered, ordered[1:])
+    ):
+        raise UnsupportedImage("Mappings overlap or exceed the memory budget")
+    executable = [s for s in segments if s.permissions & 4 and s.offset <= entry < s.offset + s.length - 3]
+    if len(executable) != 1 or entry % 4 or entry < end:
+        raise UnsupportedImage("Entrypoint is not aligned file-backed code")
+    segment = executable[0]
+    return Image(segment.address + entry - segment.offset, tuple(segments))
+
+
+def align(n: int) -> int:
+    return (n + PAGE - 1) & -PAGE
+
+
+def execute(data: bytes, *, instruction_limit: int = 100_000) -> int:
+    if not 1 <= instruction_limit <= 1_000_000:
+        raise ValueError("Instruction limit must be between 1 and 1,000,000")
+    image = load(data)
+    from unicorn import UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
+    from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X30
+
+    machine = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    for s in image.segments:
+        machine.mem_map(s.address, align(s.size), UC_PROT_READ | UC_PROT_WRITE)
+        if s.length:
+            machine.mem_write(s.address, data[s.offset : s.offset + s.length])
+        machine.mem_protect(s.address, align(s.size), s.permissions)
+    machine.mem_map(STACK, STACK_SIZE, UC_PROT_READ | UC_PROT_WRITE)
+    machine.reg_write(UC_ARM64_REG_SP, STOP)
+    machine.reg_write(UC_ARM64_REG_X30, STOP)
+    try:
+        machine.emu_start(image.entry, STOP, timeout=1_000_000, count=instruction_limit)
+    except UcError as error:
+        raise UnsupportedImage(f"Guest stopped: {error}") from error
+    if machine.reg_read(UC_ARM64_REG_PC) != STOP:
+        raise UnsupportedImage("Guest did not return before its execution budget expired")
+    return machine.reg_read(UC_ARM64_REG_X0)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    options = parser.parse_args()
+    try:
+        with options.executable.open("rb") as source:
+            data = source.read(MAX_BYTES + 1)
+        print(execute(data))
+    except (OSError, ValueError, ModuleNotFoundError) as error:
+        parser.exit(1, f"Apula app core: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
