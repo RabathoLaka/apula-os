@@ -1,4 +1,6 @@
-# Apula OS
+# Apula iOS
+
+**Runtime development:** See the [Apula iOS runtime track](runtime/README.md) for the four upstream projects and the Gym Cosmos App Store acceptance test. The existing device console is not an emulator.
 
 A browser control surface for **current iOS apps**. Apula opens an Appium XCUITest session, displays screenshots from the running iOS app and sends taps, long presses, swipes and text back to it. It is not an iOS kernel emulator or an App Store replacement. Session configuration is fixed by the host, not by the browser.
 
