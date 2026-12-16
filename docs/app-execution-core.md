@@ -33,3 +33,15 @@ Apula can relocate pointers and resolve four functions from a synthetic libSyste
 ```
 
 The fixture is a self-authored Mach-O whose ARM64 code calls through a bound pointer and receives the guest process ID. This is not general dynamic linkage or support for off-the-shelf iOS apps.
+
+## Reproduce the packaged launch
+
+The repository builds a self-authored sample IPA without an Apple SDK or downloaded app. Its ARM64 entry point calls dynamically imported `write` and prints a line from inside the app package:
+
+```sh
+.venv-apula/bin/python -m runtime.demo_ipa ApulaDemo.ipa
+.venv-apula/bin/python -m runtime.app_bundle --inspect ApulaDemo.ipa
+.venv-apula/bin/python -m runtime.app_bundle ApulaDemo.ipa
+```
+
+This exercises the package reader, Mach-O loader, fixups, guest CPU and process I/O together. The demo is not an App Store download and is not proof of Gym Cosmos support.
