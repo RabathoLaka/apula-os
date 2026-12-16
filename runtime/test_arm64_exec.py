@@ -31,7 +31,7 @@ class Arm64CoreTest(unittest.TestCase):
             load(fixture(extra=encryption))
 
     def test_rejects_dynamic_dependencies(self):
-        with self.assertRaisesRegex(UnsupportedImage, "dynamic linker"):
+        with self.assertRaisesRegex(UnsupportedImage, "dylib or linker"):
             load(fixture(extra=struct.pack("<6I", 0xC, 24, 0, 0, 0, 0)))
 
     def test_rejects_non_ios_platform(self):
