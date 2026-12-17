@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Apula | Device Lab</title>
+<style>
+:root{color-scheme:dark;--bg:#111415;--panel:#1a2021;--line:#374344;--mint:#b7f2b7;--dim:#b3c3bf}*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:#f4faf8;font:16px/1.55 system-ui,sans-serif}header,main,footer{max-width:960px;margin:auto;padding:20px clamp(16px,4vw,42px)}header{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line)}header strong{letter-spacing:.14em}small{color:var(--mint);letter-spacing:.09em}h1{font-size:clamp(36px,7vw,72px);margin:0;line-height:1.1}h2{margin:.25em 0}p{color:var(--dim)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;margin-top:20px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px}
+button,select,a.action{font:inherit;border-radius:8px;border:1px solid var(--line);padding:9px 12px;background:#273331;color:inherit;min-height:44px}
+select{display:block;width:100%;margin:7px 0 12px}button.primary{color:#132318;background:var(--mint);font-weight:700}button:disabled,select:disabled{opacity:.48}button:not(:disabled){cursor:pointer}a{color:var(--mint)}a.action{display:inline-block}button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid var(--mint);outline-offset:3px}[hidden]{display:none!important}.row{display:flex;flex-wrap:wrap;gap:8px}#message{min-height:2em}.pill{color:var(--mint)}
+</style></head>
+<body><header><strong>APULA OS</strong><span>Private device lab</span></header>
+<main><small>iOS TESTING / APP STORE</small><h1>Device Lab</h1><p>Choose a compatible iPhone, start a session and test the published app on the device.</p>
+<section class="grid" aria-label="Device Lab workspace"><article class="panel">
+<small>01 / DEVICE</small><h2>Choose an iPhone</h2><p id="status" class="pill" role="status">Checking device availability…</p>
+<label for="devices">App Store-capable devices · iOS 17+</label><select id="devices" disabled><option>No active inventory</option></select>
+<div class="row"><button id="start" class="primary" disabled>Start session</button><button id="stop" disabled>End session</button><button id="refresh">Refresh</button></div>
+</article><article class="panel"><small>02 / APP STORE</small><h2>Gym Cosmos</h2><p>South African storefront · iOS 17 or later</p>
+<div class="row"><a id="viewer" class="action" target="_blank" rel="noopener noreferrer" hidden>Open iPhone</a><button data-action="open-store" class="primary" disabled>Open listing on iPhone</button></div>
+<p><a href="https://apps.apple.com/za/app/gym-cosmos/id6760338618" target="_blank" rel="noopener noreferrer">View the public listing</a> <small>(not an install)</small></p>
+</article><article class="panel"><small>03 / SESSION TOOLS</small><h2>Quick actions</h2><div class="row"><button data-action="home" disabled>Home</button><button data-action="rotate" disabled>Rotate</button><button data-action="screenshot" disabled>Screenshot</button></div>
+<p>Only actions supported by the connected device are enabled.</p><a id="artifact" target="_blank" rel="noopener noreferrer" hidden>Open screenshot</a></article>
+<article class="panel"><small>04 / RESULT</small><h2>Verify the install</h2><ol><li>Open the official listing on the iPhone.</li><li>Use Apple’s Get and Open controls.</li><li>Confirm Gym Cosmos launches and saves a workout.</li></ol><p>No Gym Cosmos install has been verified by this lab.</p></article></section>
+<p id="message" role="status"></p></main><footer>Apula OS · Device Lab</footer>
+<script>
+const $=id=>document.getElementById(id), ops=[...document.querySelectorAll('[data-action]')];let busy=false,state={};
+function render(){const d=state, select=$('devices'),open=d.state==='session_open';$('status').textContent=d.reason??(open?'Device session open':d.capability?.devices.length?'Device inventory available':'No compatible devices available');const current=select.value,devices=d.capability?.devices??[];select.replaceChildren(...(devices.length?devices.map(x=>new Option(x.name+' · iOS '+x.ios_major,x.id)):[new Option('No active inventory','')]));if(devices.some(x=>x.id===current)){select.value=current}select.disabled=busy||open||!devices.length;$('start').disabled=busy||open||!devices.length;$('stop').disabled=busy||!d.can_stop;$('refresh').disabled=busy;for(const b of ops)b.disabled=busy||!open||!d.actions?.includes(b.dataset.action);$('viewer').hidden=!d.viewer;if(d.viewer)$('viewer').href=d.viewer;if(!open){$('artifact').hidden=true;$('artifact').removeAttribute('href')}}
+async function run(path){if(busy)return;busy=true;render();try{if(path){const r=await fetch(path,{method:'POST'}),result=await r.json();$('message').textContent=r.ok?(result.action?'Device acknowledged the action. Check the iPhone for the result.':''):(result.reason??'The device did not accept the request.');if(r.ok&&result.artifact){$('artifact').href=result.artifact;$('artifact').hidden=false}}const response=await fetch('/api/status');if(!response.ok)throw Error();state=await response.json()}catch{state={reason:'The device lab is unreachable.'};$('message').textContent='Could not check the device lab.'}finally{busy=false;render()}}
+$('refresh').onclick=()=>run();$('start').onclick=()=>run('/api/session/start/'+encodeURIComponent($('devices').value));$('stop').onclick=()=>run('/api/session/stop');for(const b of ops)b.onclick=()=>run('/api/session/actions/'+b.dataset.action);run();
+</script></body></html>

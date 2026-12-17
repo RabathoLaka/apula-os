@@ -6,12 +6,14 @@ import json
 import os
 import re
 from threading import Lock
+from pathlib import Path
 from urllib.parse import urlsplit
 
 APP_URL = "https://apps.apple.com/za/app/gym-cosmos/id6760338618"
 SESSION_ID = re.compile(r"[a-zA-Z0-9_-]{1,80}")
 LIMIT = 16384
-PAGE = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Apula Device Lab</title><style>body{background:#141718;color:#f7f7f7;font:16px system-ui;margin:auto;max-width:620px;padding:40px 24px}main{border:1px solid #4a514b;border-radius:20px;padding:24px;background:#1e2421}h1{font-size:clamp(2em,6vw,3em);margin:.2em 0}small{color:#bdd5c1;letter-spacing:.12em}button,a{color:#101610;background:#c1f291;border:0;border-radius:12px;padding:12px 16px;font:inherit;font-weight:bold;margin:5px 5px 5px 0;display:inline-block}button:disabled{opacity:.38}a[hidden]{display:none}#reason{min-height:3em}</style><small>APULA OS / DEVICE LAB</small><h1>GymCosmos</h1><main><strong>iOS 17+ · Apple App Store</strong><p id=\"reason\" role=\"status\">Checking device access…</p><button id=\"start\" disabled>Start iPhone session</button><button id=\"stop\" disabled>End session</button><a id=\"viewer\" target=\"_blank\" rel=\"noopener noreferrer\" hidden>Open device</a></main><script>const by=id=>document.getElementById(id),status=by(\"reason\"),start=by(\"start\"),stop=by(\"stop\"),viewer=by(\"viewer\");async function check(){try{const d=await (await fetch(\"/api/status\")).json();status.textContent=d.reason??(d.state===\"session_open\"?\"Session leased. App Store install has not been verified.\":\"Device available. App Store install has not been verified.\");start.disabled=d.state!==\"backend_available\";stop.disabled=d.state!==\"session_open\";}catch{status.textContent=\"The device lab is unreachable.\";}}async function action(name){start.disabled=true;stop.disabled=true;viewer.hidden=true;try{const r=await fetch(\"/api/session/\"+name,{method:\"POST\"});const d=await r.json();if(!r.ok){status.textContent=d.reason??\"Session request failed.\";await check();return}if(d.viewer){viewer.href=d.viewer;viewer.hidden=false}await check()}catch{status.textContent=\"The session request failed.\";}}start.onclick=()=>action(\"start\");stop.onclick=()=>action(\"stop\");check();</script></html>"
+UI = Path(__file__).with_name("device_lab.html")
+ACTIONS = {"open-store", "home", "rotate", "screenshot"}
 
 
 class Unavailable(Exception):
@@ -54,10 +56,27 @@ class DeviceBackend:
         if (info.get("platform") != "ios" or info.get("app_store") is not True
                 or type(info.get("ios_major")) is not int or info["ios_major"] < 17):
             raise Unavailable("Backend does not advertise iOS 17+ and App Store support")
-        return {"ios_major": info["ios_major"], "app_store": True}
+        devices = info.get("devices")
+        if devices is None:
+            devices = [{"id": "auto", "name": "Any compatible iPhone",
+                        "ios_major": info["ios_major"], "app_store": True}]
+        if not isinstance(devices, list):
+            raise Unavailable("Invalid device inventory")
+        eligible = {}
+        for d in devices[:100]:
+            if (isinstance(d, dict) and isinstance(d.get("id"), str)
+                    and SESSION_ID.fullmatch(d["id"]) and d.get("app_store") is True
+                    and type(d.get("ios_major")) is int and d["ios_major"] >= 17
+                    and d.get("available", True) is True):
+                eligible[d["id"]] = {"id": d["id"], "ios_major": d["ios_major"],
+                                     "name": str(d.get("name", "iPhone"))[:80]}
+        actions = info.get("actions", [])
+        actions = [a for a in actions if isinstance(a, str) and a in ACTIONS] if isinstance(actions, list) else []
+        return {"ios_major": info["ios_major"], "app_store": True,
+                "devices": list(eligible.values()), "actions": sorted(set(actions))}
 
     def viewer_url(self, value):
-        if not isinstance(value, str) or any(c in value for c in "\\\r\n\t"):
+        if not isinstance(value, str) or any(c == chr(92) or c.isspace() or ord(c) < 32 for c in value):
             raise Unavailable("Invalid session viewer link")
         parsed = urlsplit(value)
         if (parsed.scheme, parsed.netloc) != (self.viewer.scheme, self.viewer.netloc):
@@ -69,6 +88,8 @@ class Lab:
     def __init__(self, backend):
         self.backend = backend
         self.active = None
+        self.viewer = None
+        self.actions = []
         self.lock = Lock()
 
     def status(self):
@@ -76,25 +97,35 @@ class Lab:
             try:
                 cap = self.backend.capability()
             except Unavailable as e:
-                return {"state": "unavailable", "reason": str(e), "gymcosmos_verified": False}
+                return {"state": "unavailable", "reason": str(e), "can_stop": bool(self.active),
+                        "gymcosmos_verified": False}
             return {"state": "session_open" if self.active else "backend_available",
-                    "capability": cap, "gymcosmos_verified": False}
+                    "capability": cap, "viewer": self.viewer, "actions": self.actions,
+                    "can_stop": bool(self.active), "gymcosmos_verified": False}
 
-    def start(self):
+    def start(self, device_id=None):
         with self.lock:
             if self.active:
                 raise Unavailable("A session is already open")
-            self.backend.capability()
-            reply = self.backend.request("POST", "/sessions", {
-                "platform": "ios", "minimum_ios": 17, "app_store_url": APP_URL,
-                "max_seconds": 1200,
-            })
+            cap = self.backend.capability()
+            ids = [d["id"] for d in cap["devices"]]
+            if not ids or (device_id is not None and device_id not in ids):
+                raise Unavailable("Choose an available iPhone with the App Store")
+            chosen = device_id or ids[0]
+            payload = {"platform": "ios", "minimum_ios": 17, "app_store_url": APP_URL,
+                       "max_seconds": 1200}
+            if chosen != "auto":
+                payload["device_id"] = chosen
+            reply = self.backend.request("POST", "/sessions", payload)
             sid = reply.get("id")
             if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
                 raise Unavailable("Device backend did not return a valid session ID")
             self.active = sid
             try:
-                return {"state": "session_open", "viewer": self.backend.viewer_url(reply.get("viewer")),
+                self.viewer = self.backend.viewer_url(reply.get("viewer"))
+                actions = reply.get("actions", cap["actions"])
+                self.actions = [a for a in cap["actions"] if isinstance(actions, list) and a in actions]
+                return {"state": "session_open", "viewer": self.viewer,
                         "gymcosmos_verified": False}
             except Unavailable:
                 try:
@@ -103,10 +134,23 @@ class Lab:
                     pass
                 raise
 
+    def action(self, name):
+        with self.lock:
+            if not self.active or name not in self.actions:
+                raise Unavailable("This action is not available for the current iPhone")
+            payload = {"app_store_url": APP_URL} if name == "open-store" else None
+            reply = self.backend.request("POST", f"/sessions/{self.active}/actions/{name}", payload)
+            result = {"action": name, "state": "acknowledged", "gymcosmos_verified": False}
+            if name == "screenshot":
+                result["artifact"] = self.backend.viewer_url(reply.get("artifact"))
+            return result
+
     def close_current(self):
         if self.active:
             self.backend.request("DELETE", f"/sessions/{self.active}")
             self.active = None
+            self.viewer = None
+            self.actions = []
 
     def stop(self):
         with self.lock:
@@ -136,13 +180,14 @@ def run(port, backend):
             if not self.trusted():
                 return self.send(403, {"error": "Local access only"})
             if self.path == "/":
-                payload = PAGE.encode()
+                payload = UI.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(payload)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Content-Security-Policy", "default-src 'none'; connect-src 'self'; frame-ancestors 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")
                 self.end_headers()
                 self.wfile.write(payload)
                 return
@@ -158,6 +203,12 @@ def run(port, backend):
             try:
                 if self.path == "/api/session/start":
                     return self.send(200, lab.start())
+                if self.path.startswith("/api/session/start/"):
+                    device_id = self.path.rsplit("/", 1)[-1]
+                    if SESSION_ID.fullmatch(device_id):
+                        return self.send(200, lab.start(device_id))
+                if self.path.startswith("/api/session/actions/"):
+                    return self.send(200, lab.action(self.path.rsplit("/", 1)[-1]))
                 if self.path == "/api/session/stop":
                     return self.send(200, lab.stop())
                 return self.send(404, {"error": "Not found"})

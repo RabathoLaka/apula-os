@@ -11,3 +11,21 @@ To connect a trusted local adapter, configure `APULA_DEVICE_BACKEND_PORT` and `A
 - `DELETE /sessions/{id}`: release the device. The lab keeps a lease reserved until release succeeds or the process ends; the adapter still enforces expiry.
 
 The lab does not handle Apple credentials or purchases. The session does not count as accepted until the real Gym Cosmos app is installed from the store, launches, and saves a workout.
+
+## Device inventory and session actions
+
+The Lab uses App Store availability as a prerequisite, not a simulated feature.
+Adapters may expose `devices` in their capability response: an array of objects
+with `id`, `name`, `ios_major`, `app_store` and optional `available`.
+An adapter with no inventory selects a compatible iPhone automatically.
+The selected device is passed as `device_id` when opening the lease.
+
+Adapters may advertise `actions`: `open-store`, `home`, `rotate` or
+`screenshot`. Return an optional subset at lease creation to restrict actions
+for that device. The Lab forwards only supported actions to
+`POST /sessions/{id}/actions/{action}`. The `open-store` request includes the
+official Gym Cosmos listing; the adapter must open it inside the iPhone. For
+`screenshot`, the response must include a private HTTPS `artifact` URL on
+the same configured viewer origin. An action acknowledgement is not proof
+that a download or installation completed. This module does not include a
+live iPhone provider or use Pcloudy services.
