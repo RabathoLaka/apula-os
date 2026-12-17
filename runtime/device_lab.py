@@ -31,7 +31,7 @@ class DeviceBackend:
 
     def request(self, method, path, payload=None):
         if not self.port:
-            raise Unavailable("No App Store device backend configured")
+            raise Unavailable("No App Store-capable iOS emulator connected")
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
             c.request(method, path, json.dumps(payload) if payload else None,
@@ -56,16 +56,19 @@ class DeviceBackend:
         if (info.get("platform") != "ios" or info.get("app_store") is not True
                 or type(info.get("ios_major")) is not int or info["ios_major"] < 17):
             raise Unavailable("Backend does not advertise iOS 17+ and App Store support")
+        if info.get("runtime_kind") != "emulator":
+            raise Unavailable("An iOS emulator is required; physical devices and simulators are not accepted")
         devices = info.get("devices")
         if devices is None:
             devices = [{"id": "auto", "name": "Any compatible iPhone",
-                        "ios_major": info["ios_major"], "app_store": True}]
+                        "ios_major": info["ios_major"], "app_store": True, "runtime_kind": "emulator"}]
         if not isinstance(devices, list):
             raise Unavailable("Invalid device inventory")
         eligible = {}
         for d in devices[:100]:
             if (isinstance(d, dict) and isinstance(d.get("id"), str)
                     and SESSION_ID.fullmatch(d["id"]) and d.get("app_store") is True
+                    and d.get("runtime_kind") == "emulator"
                     and type(d.get("ios_major")) is int and d["ios_major"] >= 17
                     and d.get("available", True) is True):
                 eligible[d["id"]] = {"id": d["id"], "ios_major": d["ios_major"],
@@ -112,7 +115,7 @@ class Lab:
             if not ids or (device_id is not None and device_id not in ids):
                 raise Unavailable("Choose an available iPhone with the App Store")
             chosen = device_id or ids[0]
-            payload = {"platform": "ios", "minimum_ios": 17, "app_store_url": APP_URL,
+            payload = {"platform": "ios", "runtime_kind": "emulator", "minimum_ios": 17, "app_store_url": APP_URL,
                        "max_seconds": 1200}
             if chosen != "auto":
                 payload["device_id"] = chosen

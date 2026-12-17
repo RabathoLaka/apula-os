@@ -7,9 +7,10 @@ class Backend(DeviceBackend):
         super().__init__(4444, "https://viewer.example")
         self.calls = []
         self.viewer_link = "https://viewer.example/lease"
+        self.kind = "emulator"
         self.actions = ["open-store", "screenshot", "rotate"]
         self.devices = [
-            {"id": "actual-ios17", "ios_major": 17, "app_store": True, "name": "iPhone"},
+            {"id": "actual-ios17", "ios_major": 17, "app_store": True, "runtime_kind": "emulator", "name": "iPhone"},
             {"id": "old", "ios_major": 16, "app_store": True},
             {"id": "no-store", "ios_major": 18, "app_store": False},
             {"id": "busy", "ios_major": 18, "app_store": True, "available": False},
@@ -19,7 +20,7 @@ class Backend(DeviceBackend):
         self.calls.append((method, path, payload))
         if path == "/capabilities":
             return {"platform": "ios", "ios_major": 17, "app_store": True,
-                    "devices": self.devices, "actions": self.actions}
+                    "runtime_kind": self.kind, "devices": self.devices, "actions": self.actions}
         if path == "/sessions":
             return {"id": "lease", "viewer": self.viewer_link, "actions": ["open-store", "screenshot"]}
         if path.endswith("/screenshot"):
@@ -44,6 +45,18 @@ class DeviceLabTests(TestCase):
             self.lab.start()
         self.assertFalse(any(path == "/sessions" for _, path, _ in self.backend.calls))
 
+    def test_reject_non_emulator_backends(self):
+        for kind in ("physical", "simulator", None):
+            self.backend.kind = kind
+            self.assertEqual(self.lab.status()["state"], "unavailable")
+            with self.assertRaises(Unavailable):
+                self.lab.start()
+        self.assertFalse(any(path == "/sessions" for _, path, _ in self.backend.calls))
+
+    def test_reject_physical_device_in_mixed_inventory(self):
+        self.backend.devices[0]["runtime_kind"] = "physical"
+        self.assertEqual(self.lab.status()["capability"]["devices"], [])
+
     def test_live_contract(self):
         self.assertEqual(self.lab.status()["capability"]["devices"],
                          [{"id": "actual-ios17", "ios_major": 17, "name": "iPhone"}])
@@ -52,6 +65,7 @@ class DeviceLabTests(TestCase):
                 self.lab.start(invalid)
         self.assertFalse(self.lab.start("actual-ios17")["gymcosmos_verified"])
         self.assertEqual(self.backend.calls[-1][2]["device_id"], "actual-ios17")
+        self.assertEqual(self.backend.calls[-1][2]["runtime_kind"], "emulator")
         self.assertEqual(self.lab.status()["viewer"], self.backend.viewer_link)
         with self.assertRaises(Unavailable):
             self.lab.start("actual-ios17")
